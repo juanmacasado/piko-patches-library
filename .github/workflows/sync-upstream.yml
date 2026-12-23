@@ -1,0 +1,57 @@
+# Fork-only: merges the latest upstream release (stable or dev) into the mount branch.
+#
+# Releases rather than every commit, so each merge here has a version juanmacasado/piko can ask for;
+# its own sync then moves its submodule to it. A merge that conflicts is aborted and the run fails,
+# so GitHub notifies the owner.
+
+name: Sync upstream
+
+on:
+  schedule:
+    # Before the sync of juanmacasado/piko, which needs the result.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge upstream release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: mount
+          fetch-depth: 0
+
+      - name: Merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/crimera/piko-patches-library.git
+          git fetch --tags upstream dev
+          tag="$(git describe --tags --abbrev=0 --match 'v*' upstream/dev)"
+          if git merge-base --is-ancestor "$tag" HEAD; then
+            echo "Already up to date with upstream $tag"
+            exit 0
+          fi
+          if ! git merge --no-ff --no-commit "$tag"; then
+            {
+              echo "### Merging upstream $tag conflicts"
+              echo
+              git diff --name-only --diff-filter=U | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+            git merge --abort
+            exit 1
+          fi
+          # Upstream's workflows need its secrets and do not run here, and GITHUB_TOKEN may not
+          # change workflow files, so the fork keeps the ones it has.
+          git rm -rq --cached .github/workflows
+          git checkout HEAD -- .github/workflows
+          git commit -m "chore: Merge upstream $tag"
+          git push origin HEAD:mount
